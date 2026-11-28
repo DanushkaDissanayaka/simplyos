@@ -1,0 +1,48 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.a
+*.elf
+*.sym
+*.map
+
+# Kernel binary and bootable/disk images
+# (iso/boot/grub/grub.cfg remains tracked)
+iso/boot/kernel.bin
+*.bin
+*.iso
+*.img
+*.qcow2
+*.raw
+
+# QEMU & debugging outputs
+*.log
+*.ppm
+*.dump
+core
+core.*
+
+# Python cache (for verification scripts)
+__pycache__/
+*.py[cod]
+
+# C/Assembly tooling & language servers
+compile_commands.json
+.cache/
+.ccls-cache/
+tags
+TAGS
+cscope.*
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

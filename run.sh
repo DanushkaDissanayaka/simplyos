@@ -1,0 +1,1 @@
+env -i     PATH=/usr/bin:/bin     HOME="$HOME"     DISPLAY="$DISPLAY"     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"     /usr/bin/qemu-system-i386     -cdrom SimplyOS.iso     -m 128M
