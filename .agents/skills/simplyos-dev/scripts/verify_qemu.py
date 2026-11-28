@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -39,6 +40,8 @@ CHAR_TO_KEY = {
     ':': 'shift-semicolon',
     '?': 'shift-slash',
 }
+
+INIT_BANNER = "GDT, IDT, PIC, PIT (100 Hz), COM1 serial (ok), and PS/2 keyboard initialized."
 
 
 def ppm_to_png(ppm_path, png_path):
@@ -82,12 +85,14 @@ class QemuSession:
     def __init__(self, iso_path, tmp_dir):
         self.vga_dump = os.path.join(tmp_dir, "vga.bin")
         self.ppm_dump = os.path.join(tmp_dir, "screen.ppm")
+        self.serial_log = os.path.join(tmp_dir, "serial.log")
         self.proc = subprocess.Popen(
             [
                 "/usr/bin/qemu-system-i386",
                 "-cdrom", iso_path,
                 "-m", "128M",
                 "-display", "none",
+                "-serial", f"file:{self.serial_log}",
                 "-monitor", "stdio",
             ],
             stdin=subprocess.PIPE,
@@ -141,6 +146,12 @@ class QemuSession:
             lines.append("".join(chars).rstrip())
         return lines
 
+    def read_serial_log(self):
+        if not os.path.exists(self.serial_log):
+            return ""
+        with open(self.serial_log, "r", encoding="ascii", errors="replace") as f:
+            return f.read()
+
     def wait_for_text(self, needle, timeout=10.0):
         deadline = time.time() + timeout
         last_lines = []
@@ -151,6 +162,18 @@ class QemuSession:
             time.sleep(0.25)
         raise AssertionError(
             f"Timed out waiting for {needle!r}.\nScreen:\n" + "\n".join(last_lines)
+        )
+
+    def wait_for_serial(self, needle, timeout=5.0):
+        deadline = time.time() + timeout
+        last_log = ""
+        while time.time() < deadline:
+            last_log = self.read_serial_log()
+            if needle in last_log:
+                return last_log
+            time.sleep(0.1)
+        raise AssertionError(
+            f"Timed out waiting for serial text {needle!r}.\nSerial log:\n{last_log}"
         )
 
     def screenshot(self, png_path):
@@ -171,22 +194,29 @@ class QemuSession:
             self.proc.kill()
 
 
-def run_tests(iso_path, screenshot_path=None):
+def run_tests(iso_path, screenshot_path=None, panic_screenshot_path=None):
     with tempfile.TemporaryDirectory(prefix="simplyos-test-") as tmp_dir:
         qemu = QemuSession(iso_path, tmp_dir)
         try:
-            # 1. Boot banner & prompt
+            # 1. Boot banner, prompt & COM1 serial boot log
             lines = qemu.wait_for_text("SimplyOS>", timeout=12.0)
             screen = "\n".join(lines)
             assert "SimplyOS v0.1 (x86 32-bit)" in screen
-            assert "GDT, IDT, PIC, and PS/2 keyboard initialized." in screen
+            assert INIT_BANNER in screen
             assert "KERNEL PANIC" not in screen
-            print("[PASS] 1. Boot banner & initial prompt rendered")
+            serial_boot = qemu.wait_for_serial("[BOOT] Subsystems ready:")
+            assert "[BOOT] SimplyOS v0.1 (x86 32-bit)" in serial_boot
+            assert "PIT (100 Hz), COM1 serial" in serial_boot
+            print("[PASS] 1. Boot banner, initial prompt, and COM1 serial boot log verified")
 
             # 2. help command
             qemu.type_text("help\n")
             lines = qemu.wait_for_text("Available commands:")
-            assert "reboot       - Reboot the system" in "\n".join(lines)
+            help_screen = "\n".join(lines)
+            assert "uptime       - Show system uptime and PIT tick count" in help_screen
+            assert "sleep <ms>   - Sleep for <ms> milliseconds" in help_screen
+            assert "panic        - Trigger a test CPU exception (#6)" in help_screen
+            assert "reboot       - Reboot the system" in help_screen
             print("[PASS] 2. 'help' command executed")
 
             # 3. echo with Shift + punctuation
@@ -212,8 +242,10 @@ def run_tests(iso_path, screenshot_path=None):
             for arrow in ("up", "down", "left", "right"):
                 qemu.send_key(arrow, delay=0.04)
             qemu.type_text("about\n")
-            lines = qemu.wait_for_text("PS/2 Keyboard Driver (IRQ1)")
-            assert "SimplyOS> about" in "\n".join(lines)
+            lines = qemu.wait_for_text("COM1 UART (0x3F8, ready)")
+            about_screen = "\n".join(lines)
+            assert "SimplyOS> about" in about_screen
+            assert "PIT 8253/8254 (IRQ0, 100 Hz)" in about_screen
             print("[PASS] 5. Backspace, prompt protection, arrow filtering, and 'about' verified")
 
             # 6. Unknown command
@@ -221,33 +253,94 @@ def run_tests(iso_path, screenshot_path=None):
             qemu.wait_for_text("Unknown command: 'foobar'")
             print("[PASS] 6. Unknown command error handling verified")
 
+            # 7. uptime command & PIT tick progression
+            uptime_re = re.compile(r"Uptime: \d{2}:\d{2}:\d{2}\.\d{3} \((\d+) ticks @ 100 Hz\)")
+            qemu.type_text("uptime\n")
+            lines = qemu.wait_for_text("ticks @ 100 Hz)")
+            m1 = [uptime_re.search(line) for line in lines if uptime_re.search(line)]
+            assert m1, f"Missing uptime line:\n" + "\n".join(lines)
+            ticks_1 = int(m1[-1].group(1))
+            time.sleep(0.35)
+            qemu.type_text("uptime\n")
+            time.sleep(0.25)
+            lines = qemu.read_vga_lines()
+            m2 = [uptime_re.search(line) for line in lines if uptime_re.search(line)]
+            assert len(m2) >= 2
+            ticks_2 = int(m2[-1].group(1))
+            assert ticks_2 > ticks_1, f"Expected ticks to advance: {ticks_1} -> {ticks_2}"
+            print(f"[PASS] 7. 'uptime' verified (ticks advanced {ticks_1} -> {ticks_2})")
+
+            # 8. sleep command validation and timing
+            qemu.type_text("sleep abc\n")
+            qemu.wait_for_text("Usage: sleep <ms> (0-60000)")
+            qemu.type_text("sleep 200\n")
+            lines = qemu.wait_for_text("Awake after ")
+            sleep_re = re.compile(r"Awake after (\d+) ticks\.")
+            sm = [sleep_re.search(line) for line in lines if sleep_re.search(line)]
+            assert sm, "Missing sleep completion line"
+            elapsed = int(sm[-1].group(1))
+            assert elapsed >= 20, f"Expected >= 20 ticks for 200 ms sleep, got {elapsed}"
+            print(f"[PASS] 8. 'sleep' validation and 200 ms wait verified ({elapsed} ticks)")
+
             if screenshot_path:
                 qemu.screenshot(screenshot_path)
                 print(f"[INFO] Saved screenshot to {screenshot_path}")
 
-            # 7. Clear screen
+            # 9. Clear screen
             qemu.type_text("clear\n")
             time.sleep(0.3)
             lines = qemu.read_vga_lines()
             assert lines[0] == "SimplyOS>" and all(line == "" for line in lines[1:])
-            print("[PASS] 7. 'clear' command verified")
+            print("[PASS] 9. 'clear' command verified")
 
-            # 8. Reboot via PS/2 controller
+            # 10. Reboot via PS/2 controller
             qemu.type_text("reboot\n")
             time.sleep(0.5)
-            lines = qemu.wait_for_text("GDT, IDT, PIC, and PS/2 keyboard initialized.", timeout=12.0)
+            lines = qemu.wait_for_text(INIT_BANNER, timeout=12.0)
             assert any(line == "SimplyOS>" for line in lines)
-            print("[PASS] 8. 'reboot' command verified")
+            print("[PASS] 10. 'reboot' command verified")
 
-            # 9. Halt command
+            # 11. Halt command
             qemu.type_text("halt\n")
             qemu.wait_for_text("System halted.")
             qemu.type_text("ignored")
             time.sleep(0.25)
             assert "ignored" not in "\n".join(qemu.read_vga_lines())
-            print("[PASS] 9. 'halt' command verified")
+            print("[PASS] 11. 'halt' command verified")
 
-            print("\nALL 9 SIMPLYOS QEMU TESTS PASSED!")
+            # 12. Reset & verify panic register dump on VGA and COM1 serial
+            qemu.cmd("system_reset", delay=0.5)
+            qemu.wait_for_text("SimplyOS>", timeout=12.0)
+            qemu.type_text("panic\n")
+            lines = qemu.wait_for_text("[KERNEL PANIC] CPU Exception #6: Invalid Opcode")
+            panic_screen = "\n".join(lines)
+            for token in (
+                "ERR=0x00000000",
+                "EIP=0x",
+                "CS =0x00000008",
+                "EFLAGS=0x",
+                "EAX=0x",
+                "ESP=0x",
+                "DS =0x00000010",
+                "CR2=0x",
+                "System halted.",
+            ):
+                assert token in panic_screen, f"Missing {token!r} on VGA panic screen:\n{panic_screen}"
+
+            serial_panic = qemu.wait_for_serial("[KERNEL PANIC] CPU Exception #6: Invalid Opcode")
+            for token in ("EIP=0x", "EAX=0x", "CR2=0x", "System halted."):
+                assert token in serial_panic, f"Missing {token!r} in serial panic log"
+
+            if panic_screenshot_path:
+                qemu.screenshot(panic_screenshot_path)
+                print(f"[INFO] Saved panic screenshot to {panic_screenshot_path}")
+
+            qemu.type_text("ignored")
+            time.sleep(0.25)
+            assert "ignored" not in "\n".join(qemu.read_vga_lines())
+            print("[PASS] 12. 'panic' CPU exception register dump (VGA + COM1) and halt verified")
+
+            print("\nALL 12 SIMPLYOS QEMU TESTS PASSED!")
         finally:
             qemu.close()
 
@@ -256,13 +349,18 @@ def main():
     parser = argparse.ArgumentParser(description="Verify SimplyOS in headless QEMU")
     parser.add_argument("--iso", default="SimplyOS.iso", help="Path to SimplyOS ISO")
     parser.add_argument("--screenshot", default=None, help="Optional PNG screenshot output path")
+    parser.add_argument(
+        "--panic-screenshot",
+        default=None,
+        help="Optional PNG screenshot output path for the kernel panic register dump",
+    )
     args = parser.parse_args()
 
     if not os.path.exists(args.iso):
         print(f"Error: ISO not found at {args.iso}. Run 'make iso' first.", file=sys.stderr)
         sys.exit(1)
 
-    run_tests(args.iso, args.screenshot)
+    run_tests(args.iso, args.screenshot, args.panic_screenshot)
 
 
 if __name__ == "__main__":

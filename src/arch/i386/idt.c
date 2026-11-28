@@ -1,6 +1,8 @@
 #include "arch/i386/idt.h"
 #include "arch/i386/pic.h"
 #include "drivers/screen.h"
+#include "drivers/serial.h"
+#include "lib/stdio.h"
 #include "lib/string.h"
 #include <stddef.h>
 
@@ -132,10 +134,33 @@ void interrupt_handler(registers_t* regs)
 {
     if (regs->int_no < 32)
     {
+        uint32_t cr2 = 0;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+
+        const char* name = exception_names[regs->int_no];
+
         set_color(LIGHT_RED, BLACK);
-        print("\n[KERNEL PANIC] CPU Exception: ");
-        print(exception_names[regs->int_no]);
-        print("\nSystem halted.\n");
+        kprintf("\n[KERNEL PANIC] CPU Exception #%u: %s\n", regs->int_no, name);
+        set_color(WHITE, BLACK);
+        kprintf("  ERR=0x%08X  EIP=0x%08X  CS =0x%08X  EFLAGS=0x%08X\n",
+                regs->err_code, regs->eip, regs->cs, regs->eflags);
+        kprintf("  EAX=0x%08X  EBX=0x%08X  ECX=0x%08X  EDX=0x%08X\n",
+                regs->eax, regs->ebx, regs->ecx, regs->edx);
+        kprintf("  ESI=0x%08X  EDI=0x%08X  EBP=0x%08X  ESP=0x%08X\n",
+                regs->esi, regs->edi, regs->ebp, regs->esp);
+        kprintf("  DS =0x%08X  CR2=0x%08X\n", regs->ds, cr2);
+        set_color(LIGHT_RED, BLACK);
+        kprintf("System halted.\n");
+
+        serial_printf("\n[KERNEL PANIC] CPU Exception #%u: %s\n", regs->int_no, name);
+        serial_printf("  ERR=0x%08X  EIP=0x%08X  CS =0x%08X  EFLAGS=0x%08X\n",
+                      regs->err_code, regs->eip, regs->cs, regs->eflags);
+        serial_printf("  EAX=0x%08X  EBX=0x%08X  ECX=0x%08X  EDX=0x%08X\n",
+                      regs->eax, regs->ebx, regs->ecx, regs->edx);
+        serial_printf("  ESI=0x%08X  EDI=0x%08X  EBP=0x%08X  ESP=0x%08X\n",
+                      regs->esi, regs->edi, regs->ebp, regs->esp);
+        serial_printf("  DS =0x%08X  CR2=0x%08X\n", regs->ds, cr2);
+        serial_printf("System halted.\n");
 
         while (1)
         {

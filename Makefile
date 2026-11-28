@@ -19,8 +19,11 @@ C_SRCS   = $(SRC_DIR)/arch/i386/gdt.c \
            $(SRC_DIR)/arch/i386/pic.c \
            $(SRC_DIR)/arch/i386/idt.c \
            $(SRC_DIR)/drivers/screen.c \
+           $(SRC_DIR)/drivers/serial.c \
+           $(SRC_DIR)/drivers/timer.c \
            $(SRC_DIR)/drivers/keyboard.c \
            $(SRC_DIR)/lib/string.c \
+           $(SRC_DIR)/lib/stdio.c \
            $(SRC_DIR)/kernel/shell.c \
            $(SRC_DIR)/kernel/kernel.c
 
@@ -63,7 +66,8 @@ run: iso
 	    XDG_RUNTIME_DIR="$(XDG_RUNTIME_DIR)" \
 	    /usr/bin/qemu-system-i386 \
 	    -cdrom SimplyOS.iso \
-	    -m 128M
+	    -m 128M \
+	    -serial stdio
 
 clean:
 	rm -rf $(BUILD_DIR)
